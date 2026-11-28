@@ -42,6 +42,7 @@ const contentCheck = require('./content-check');
 const rateLimiter = require('./rate-limiter');
 
 cloud.init({ env: cloud.DYNAMIC_CURRENT_ENV });
+const db = cloud.database();
 
 const HunyuanClient = tencentcloud.hunyuan.v20230901.Client; // 混元生图 3.0（SDK 4.1.x 起生图任务从 aiart 迁至 hunyuan 产品）
 const FEATURE_KEY = 'text2img';
@@ -58,13 +59,21 @@ const DEFAULT_RESOLUTION = '1024:1024';
 const MAX_REFERENCES = 1; // 新接口参考图为单个 ContentImage（原 Images 数组能力收窄，多选时仅第一张生效）
 const MAX_PROMPT_LEN = 2000; // 送检 / 透传上限（API 上限 8192，前端输入框已限更短）
 
+// 生成完成通知（订阅消息）+ 任务落库（定时补完，2026-11-28）
+// 集合 ai_gen_jobs 需在云开发控制台手动创建；模板 ID 用环境变量 AI_GEN_TEMPLATE_ID
+const COL_JOBS = 'ai_gen_jobs';
+const AI_GEN_TEMPLATE_ID = (process.env.AI_GEN_TEMPLATE_ID || '').trim();
+const JOB_STALE_MS = 2 * 3600 * 1000; // running 超过 2 小时视为失效
+
 /**
  * AI 文生图主入口
  * @param {Object} event
- *   - action:'submit'（默认）: { prompt, referenceFileIDs?, ratio? }
+ *   - action:'submit'（默认）: { prompt, referenceFileIDs?, ratio?, subscribePush? }
+ *       subscribePush=1 表示用户已授权"生成完成通知"（完成时推送订阅消息）
  *   - action:'query':         { taskId }
  *   - action:'quota':         无参
  *   - action:'enhancePrompt': { idea?, referenceFileIDs? }
+ *   - 定时触发（event.Type==='Timer' 或 action:'tick'）: 扫描 running 任务补完落盘 + 推送
  * @returns {Object}
  *   submit → { success, taskId?, demo?, used?, limit? | error?, errorCode? }
  *   query  → { success, status:'running'|'done'|'fail', fileID?, error?, errorCode? }
@@ -72,6 +81,10 @@ const MAX_PROMPT_LEN = 2000; // 送检 / 透传上限（API 上限 8192，前端
  *   enhance→ { success, prompt?, demo? | error? }
  */
 exports.main = async (event, context) => {
+  // 定时触发器（config.json 每分钟）：扫描未完成任务 → 补完落盘 → 已订阅用户推送完成通知
+  if (event.Type === 'Timer' || event.action === 'tick') {
+    return await processJobs();
+  }
   const action = event.action || 'submit';
 
   // ---- 只读额度查询（不计数、不消耗） ----
@@ -173,6 +186,23 @@ async function submitTask(event) {
       throw new Error('AI 未返回任务 ID');
     }
 
+    // 任务落库（_id = JobId）：定时补完 + 完成通知的依据；失败不影响生成主流程
+    try {
+      await db.collection(COL_JOBS).doc(jobId).set({
+        data: {
+          openid: openid || '',
+          prompt: promptText.slice(0, 12), // 推送 thing 字段 20 字上限，预留《》与前后缀
+          ratio,
+          status: 'running',
+          subscribed: event.subscribePush === 1,
+          createdAt: new Date(),
+          updatedAt: new Date()
+        }
+      });
+    } catch (e) {
+      console.warn('[aiTextToImage] 任务落库失败（不影响生成）', e && (e.errMsg || e.message));
+    }
+
     return {
       success: true,
       taskId: jobId,
@@ -217,6 +247,24 @@ async function queryTask(event) {
 
     // 完成：下载 ResultImage[0]（Url 数组，1h 过期）→ 存自己云存储 → 返 fileID
     if (code === '5') {
+      // 与定时补完任务抢占（running→storing 原子转移）：谁先认领谁落盘，避免重复存图
+      let claimed = true;
+      try {
+        const c = await db.collection(COL_JOBS).where({ _id: taskId, status: 'running' }).update({ data: { status: 'storing' } });
+        if (c.stats && c.stats.updated === 0) {
+          const cnt = await db.collection(COL_JOBS).where({ _id: taskId }).count();
+          claimed = !(cnt && cnt.total > 0); // 有记录但非 running → 定时器已接管
+        }
+      } catch (e) { claimed = true; } // 落库异常时不阻塞原查询流程
+      if (!claimed) {
+        // 定时器正在/已经落盘：完成则直接复用其 fileID，否则下轮轮询再取
+        const rec = await db.collection(COL_JOBS).doc(taskId).get().catch(() => null);
+        const rd = rec && rec.data;
+        if (rd && rd.fileID) {
+          return { success: true, status: 'done', fileID: rd.fileID, revisedPrompt: rd.revisedPrompt || '' };
+        }
+        return { success: true, status: 'running' };
+      }
       const imgs = Array.isArray(r.ResultImage) ? r.ResultImage : [];
       const resultUrl = imgs[0];
       if (!resultUrl) {
@@ -229,6 +277,12 @@ async function queryTask(event) {
       });
       // RevisedPrompt 可能为空（关闭改写时返原 prompt），透传给前端展示（可选）
       const revised = Array.isArray(r.RevisedPrompt) && r.RevisedPrompt[0] ? r.RevisedPrompt[0] : '';
+      // 同步任务记录（最佳努力；失败不影响返回）
+      try {
+        await db.collection(COL_JOBS).where({ _id: taskId, status: 'storing' }).update({
+          data: { status: 'done', fileID: upload.fileID, finishedAt: new Date(), revisedPrompt: revised }
+        });
+      } catch (e) { /* 静默 */ }
       return { success: true, status: 'done', fileID: upload.fileID, revisedPrompt: revised };
     }
 
@@ -482,3 +536,90 @@ const SAMPLE_PROMPT =
   '一只橘色的猫咪戴着赛博朋克风格的护目镜，蹲在霓虹灯闪烁的雨夜街头，' +
   '背景是模糊的高楼与全息广告牌，湿润的路面反射着青色与品红色的光，' +
   '电影级光影，高细节，8k 画质，氛围感十足。';
+
+// ============================================================
+// tick（定时触发器，每分钟）：扫描 running 任务 → 补完落盘 → 已订阅用户推送
+// 与前端轮询共用原子认领（running→storing），谁先认领谁落盘，避免重复存图
+// ============================================================
+async function processJobs() {
+  let jobs;
+  try {
+    jobs = await db.collection(COL_JOBS).where({ status: 'running' }).limit(20).get();
+  } catch (e) {
+    console.warn('[aiTextToImage] 读取任务失败（集合 ai_gen_jobs 可能未创建）', e && (e.errMsg || e.message));
+    return { success: true, skipped: 'collection missing' };
+  }
+  let doneCount = 0;
+  for (const doc of jobs.data) {
+    // 超时失效：running 超过 2 小时（混元任务异常挂起）→ 标记失败，避免永久占用扫描位
+    const created = doc.createdAt ? new Date(doc.createdAt).getTime() : 0;
+    if (created && Date.now() - created > JOB_STALE_MS) {
+      await db.collection(COL_JOBS).doc(doc._id).update({
+        data: { status: 'fail', error: '任务超时失效' }
+      }).catch(() => {});
+      continue;
+    }
+    // 认领：running → storing（原子）；抢不到说明前端轮询正在处理，跳过
+    const c = await db.collection(COL_JOBS).where({ _id: doc._id, status: 'running' }).update({ data: { status: 'storing' } }).catch(() => null);
+    if (!c || !c.stats || c.stats.updated === 0) continue;
+    try {
+      const client = newClient(secret.getCredentials());
+      const resp = await client.QueryHunyuanImageJob({ JobId: doc._id });
+      const r = (resp && resp.Response) || resp || {};
+      const code = String(r.JobStatusCode || '');
+      if (code === '5') {
+        const imgs = Array.isArray(r.ResultImage) ? r.ResultImage : [];
+        if (!imgs[0]) throw new Error('结果为空');
+        const buffer = await fetchToBuffer(imgs[0]);
+        const upload = await cloud.uploadFile({
+          cloudPath: `aiTextToImage/done_${Date.now()}.jpg`,
+          fileContent: buffer
+        });
+        const revised = Array.isArray(r.RevisedPrompt) && r.RevisedPrompt[0] ? r.RevisedPrompt[0] : '';
+        await db.collection(COL_JOBS).doc(doc._id).update({
+          data: { status: 'done', fileID: upload.fileID, finishedAt: new Date(), revisedPrompt: revised }
+        });
+        doneCount++;
+        await notifyDone(doc, revised || doc.prompt);
+      } else if (code === '4') {
+        await db.collection(COL_JOBS).doc(doc._id).update({
+          data: { status: 'fail', error: r.JobErrorMsg || '生成失败', errorCode: r.JobErrorCode || '' }
+        }).catch(() => {});
+      } else {
+        // 仍在排队/生成 → 释放回 running，下一轮再查
+        await db.collection(COL_JOBS).doc(doc._id).update({ data: { status: 'running' } }).catch(() => {});
+      }
+    } catch (err) {
+      console.warn('[aiTextToImage] 补完查询失败，释放回 running', doc._id, err && err.message);
+      await db.collection(COL_JOBS).doc(doc._id).update({ data: { status: 'running' } }).catch(() => {});
+    }
+  }
+  return { success: true, doneCount, scanned: jobs.data.length };
+}
+
+/**
+ * 生成完成推送（一次性订阅消息；AI_GEN_TEMPLATE_ID 未配置或用户未授权时静默跳过）。
+ * ⚠️ data 字段名（thing1/time2/thing3）须与所选「制作完成通知」模板的关键词编号一致，
+ *    选用模板后按"我的模板"详情页实际编号调整。
+ */
+async function notifyDone(doc, workName) {
+  if (!doc.subscribed || !AI_GEN_TEMPLATE_ID || !doc.openid) return;
+  try {
+    const t = new Date(Date.now() + 8 * 3600 * 1000); // 北京时间
+    const finishTime = `${t.getFullYear()}年${t.getMonth() + 1}月${t.getDate()}日 ${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}`;
+    await cloud.openapi.subscribeMessage.send({
+      touser: doc.openid,
+      templateId: AI_GEN_TEMPLATE_ID,
+      page: `pkgAi/pages/aiTextToImage/aiTextToImage?taskId=${doc._id}`,
+      data: {
+        thing1: { value: `AI画作《${doc.prompt}》` },
+        time2: { value: finishTime },
+        thing3: { value: '已完成，点击查看并保存' }
+      }
+    });
+    console.log('[aiTextToImage] 完成通知已推送', doc._id);
+  } catch (e) {
+    // 43101 = 用户未订阅/授权次数已消耗；其余打印便于排查
+    console.warn('[aiTextToImage] 完成通知推送失败', e && (e.errMsg || e.errCode));
+  }
+}

@@ -23,6 +23,10 @@ const POLL_INTERVAL = 3000; // 轮询间隔 3s
 const POLL_MAX = 40;        // 最多轮询 40 次（约 2 分钟）
 const MAX_PROMPT = 500;     // 前端输入框上限（云函数侧另有上限校验）
 
+// 生成完成通知：订阅消息模板 ID（选用「制作完成通知」后填入；未配置时静默跳过订阅，
+// 用户留在页面轮询的现有体验不受影响）
+const AI_GEN_TPL_ID = '';
+
 const analytics = require('../../../utils/analytics');
 
 Page({
@@ -48,11 +52,22 @@ Page({
     limit: 20
   },
 
-  onLoad() {
+  onLoad(options) {
     analytics.track('tool_view', { toolId: 'aiTextToImage' });
     this._pollTimer = null;
     this._pollCount = 0;
     this.loadQuota();
+
+    // 订阅消息落地：从"生成完成通知"点进来，恢复该任务的查看/轮询
+    if (options && options.taskId) {
+      this.setData({
+        taskId: options.taskId,
+        processing: true,
+        progress: 60,
+        statusText: '正在获取你的 AI 画作…'
+      });
+      this._startPolling(options.taskId);
+    }
   },
 
   onUnload() {
@@ -204,6 +219,18 @@ Page({
       return;
     }
 
+    // 生成完成通知：一次性订阅授权（须在点击链路最前端调用）；未配置模板 ID 静默跳过。
+    // 用户中途离开页面时，服务端定时任务会补完落盘并推送通知。
+    let subscribePush = 0;
+    if (AI_GEN_TPL_ID) {
+      try {
+        const sub = await wx.requestSubscribeMessage({ tmplIds: [AI_GEN_TPL_ID] });
+        if (sub && sub[AI_GEN_TPL_ID] === 'accept') subscribePush = 1;
+      } catch (e) {
+        console.warn('[aiTextToImage] 订阅请求失败（不影响生成）', e);
+      }
+    }
+
     // 提示词前端内容安全（违规已弹标准提示）
     const { guardText } = require('../../../utils/content-check');
     if (!(await guardText(prompt))) return;
@@ -227,7 +254,8 @@ Page({
           action: 'submit',
           prompt,
           referenceFileIDs: refImages.map(r => r.fileID),
-          ratio: selectedRatio
+          ratio: selectedRatio,
+          subscribePush
         }
       });
       const r = (res && res.result) || {};
