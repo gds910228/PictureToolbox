@@ -599,8 +599,8 @@ async function processJobs() {
 
 /**
  * 生成完成推送（一次性订阅消息；AI_GEN_TEMPLATE_ID 未配置或用户未授权时静默跳过）。
- * ⚠️ data 字段名（thing1/time2/thing3）须与所选「制作完成通知」模板的关键词编号一致，
- *    选用模板后按"我的模板"详情页实际编号调整。
+ * ✅ 字段编号已对齐实际模板（2026-11-28 详情页）：作品名称=thing1 / 完成时间=date2 / 温馨提示=thing3。
+ * date2 为日期类型，值格式要求"yyyy年M月d日"；若发送报格式错误，去掉时分部分即可。
  */
 async function notifyDone(doc, workName) {
   if (!doc.subscribed || !AI_GEN_TEMPLATE_ID || !doc.openid) return;
@@ -613,7 +613,7 @@ async function notifyDone(doc, workName) {
       page: `pkgAi/pages/aiTextToImage/aiTextToImage?taskId=${doc._id}`,
       data: {
         thing1: { value: `AI画作《${doc.prompt}》` },
-        time2: { value: finishTime },
+        date2: { value: finishTime },
         thing3: { value: '已完成，点击查看并保存' }
       }
     });
