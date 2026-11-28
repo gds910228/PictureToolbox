@@ -1,6 +1,6 @@
 <!--pkgGreeting/pages/greeting/greeting.wxml-->
 <!--今日问候：三步流程（选照片 → 样式祝福 → 成品），浅色大字长辈友好皮肤-->
-<view class="g-page">
+<view class="g-page g-page--s{{step}}">
 
   <!-- 顶部页头：时段/节日问候 + 日期 + 今日祝福（随节日/节气变色） -->
   <view class="g-band g-band--{{occasionType || 'plain'}}">
@@ -186,7 +186,7 @@
     <block wx:if="{{step === 1}}">
       <button class="g-btn g-btn-primary" bindtap="onChoose">从相册选 / 拍一张</button>
       <button class="g-btn g-btn-secondary" disabled="{{!photos.length}}" bindtap="goStep2">下一步：写祝福</button>
-      <button wx:if="{{photos.length}}" class="g-btn g-btn-quick" bindtap="quickGenerate">⚡ 按默认样式直接生成</button>
+      <button wx:if="{{photos.length}}" class="g-btn g-btn-quick" bindtap="quickGenerate">⚡ 按默认直接生成</button>
     </block>
     <block wx:elif="{{step === 2}}">
       <button class="g-btn g-btn-primary" disabled="{{exporting}}" bindtap="goPreview">{{exporting ? (exportProgress || '生成中…') : '生成问候图'}}</button>

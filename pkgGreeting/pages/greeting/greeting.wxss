@@ -58,7 +58,21 @@ page::before {
 }
 
 .g-page {
-  padding: 32rpx 32rpx 360rpx; /* 底部让出固定操作区 */
+  padding: 32rpx 32rpx 0;
+}
+
+/* 底部让位随各步操作区高度分级：
+   步骤1 三枚按钮 ≈356rpx / 步骤2 两枚 ≈244rpx / 步骤3 主按钮+并排 ≈276rpx（均含安全区余量） */
+.g-page--s1 {
+  padding-bottom: calc(400rpx + env(safe-area-inset-bottom));
+}
+
+.g-page--s2 {
+  padding-bottom: calc(300rpx + env(safe-area-inset-bottom));
+}
+
+.g-page--s3 {
+  padding-bottom: calc(310rpx + env(safe-area-inset-bottom));
 }
 
 /* 步骤指示（全步常驻） */
@@ -161,9 +175,9 @@ page::before {
 
 .g-daily-use {
   height: 72rpx;
-  background: #FFF1DC;
-  color: #B0631F;
-  border: 2rpx solid #E8C89A;
+  background: #FFE9C7;
+  color: #A85A12;
+  border: 2rpx solid #EFC98F;
   border-radius: 16rpx;
   font-size: 30rpx;
   font-weight: normal;
@@ -426,7 +440,7 @@ page::before {
 
 .g-btn-shuffle {
   height: 88rpx;
-  background: #FFFFFF;
+  background: #FFF6E6;
   color: #B0631F;
   border: 3rpx dashed #E8C89A;
   font-weight: normal;
@@ -443,15 +457,15 @@ page::before {
 .g-ai-item {
   padding: 20rpx 26rpx;
   border-radius: 20rpx;
-  background: #F3F8FF;
-  border: 3rpx solid #CCE0F5;
+  background: #FFF6E6;
+  border: 3rpx solid #EFD3A0;
   font-size: 32rpx;
-  color: #274B6E;
+  color: #6B4A12;
 }
 
 .g-ai-item.is-on {
-  border-color: #3E7CB8;
-  background: #E7F1FC;
+  border-color: #B0631F;
+  background: #FFE9C7;
   font-weight: bold;
 }
 
@@ -513,33 +527,36 @@ page::before {
 }
 
 .g-btn-secondary {
-  background: #FFFFFF;
-  color: #B0631F;
-  border: 3rpx solid #E8C89A;
+  background: #FFE9C7;
+  color: #A85A12;
+  border: 3rpx solid #EFC98F;
 }
 
 .g-btn-secondary[disabled] {
-  background: #F7EBDD;
-  color: #C9B594;
+  background: #F5E9D6;
+  color: #C4AC8A;
   border-color: #EBDFCB;
 }
 
 .g-btn-ai {
-  background: #E7F1FC;
-  color: #2E6396;
-  border: 3rpx solid #CCE0F5;
+  background: #FFF0D2;
+  color: #9A5B0E;
+  border: 3rpx solid #EFD3A0;
   font-weight: normal;
 }
 
 .g-btn-ai[disabled] {
-  background: #EFF4FA;
-  color: #93AEC7;
+  background: #F7ECD9;
+  color: #C4AC8A;
 }
 
 .g-btn-ghost {
-  background: transparent;
-  color: #B08A5C;
+  height: 88rpx;
+  background: #FFFDF6;
+  color: #A8895E;
+  border: 2rpx solid #E3D3B8;
   font-weight: normal;
+  font-size: 30rpx;
 }
 
 /* 快速模式按钮（有照片时出现，走默认样式直出） */
@@ -549,7 +566,8 @@ page::before {
   color: #B0631F;
   border: 3rpx dashed #E8C89A;
   font-weight: normal;
-  font-size: 32rpx;
+  font-size: 30rpx;
+  padding: 0 16rpx;
 }
 
 /* 近期节日条内的提醒入口 */
@@ -560,22 +578,15 @@ page::before {
 .g-reminder-btn {
   width: 100%;
   height: 72rpx;
-  background: #FFF1DC;
-  color: #B0631F;
-  border: 2rpx solid #E8C89A;
+  background: #FFE9C7;
+  color: #A85A12;
+  border: 2rpx solid #EFC98F;
   border-radius: 16rpx;
   font-size: 30rpx;
   font-weight: normal;
   margin-top: 0;
   line-height: 72rpx;
   padding: 0;
-}
-
-/* 步骤 2 生成按钮：帧级进度文案可能较长，防溢出 */
-.g-footer .g-btn {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .g-fit-row {
