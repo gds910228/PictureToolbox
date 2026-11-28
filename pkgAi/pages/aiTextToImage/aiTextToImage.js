@@ -25,7 +25,7 @@ const MAX_PROMPT = 500;     // 前端输入框上限（云函数侧另有上限�
 
 // 生成完成通知：订阅消息模板 ID（选用「制作完成通知」后填入；未配置时静默跳过订阅，
 // 用户留在页面轮询的现有体验不受影响）
-const AI_GEN_TPL_ID = '';
+const AI_GEN_TPL_ID = '6XnBJ0xB01kyggWTFEP4WdeJI3FB5OTUMieTIzX2F1M';
 
 const analytics = require('../../../utils/analytics');
 
