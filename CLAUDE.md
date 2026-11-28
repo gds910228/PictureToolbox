@@ -12,7 +12,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 - **Frontend**: Native WeChat Mini Program (WXML/WXSS/JS). **No UI library** — Vant Weapp is *not* used despite old specs mentioning it (verified: zero `@vant` references). Pure native components.
 - **Backend**: WeChat Cloud Development (云开发) — Cloud Functions + Cloud Storage + Cloud Database. Cloud env: `cloud1-1gk79pjqd5e1ed35` (in `app.js`). AppID: `wx8ed5d72746a75703`.
-- **AI**: Tencent TokenHub 大模型服务平台（OpenAI 兼容，视觉模型 `hy-vision-2.0-instruct`），经共享助手 `tokenhub.js` 调用（cloud functions only）。原混元 `hunyuan-vision` 已于 2026-10 下线；生图类仍走 `tencentcloud-sdk-nodejs` 的 aiart 产品（SubmitTextToImageJob）。
+- **AI**: Tencent TokenHub 大模型服务平台（OpenAI 兼容，视觉模型 `hy-vision-2.0-instruct`），经共享助手 `tokenhub.js` 调用（cloud functions only）。原混元 `hunyuan-vision` 已于 2026-10 下线；生图走 hunyuan 产品 `SubmitHunyuanImageJob`/`QueryHunyuanImageJob`（**仅支持 ap-guangzhou**；SDK 4.1.x 已删除 aiart 下的旧方法）。
 - **On-device imaging**: Canvas 2D API + hand-written JS encoders (custom GIF encoder, LSB steganography, perceptual hash, EXIF via `piexifjs`).
 
 ## Development Workflow

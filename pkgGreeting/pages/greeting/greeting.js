@@ -16,18 +16,21 @@ const analytics = require('../../../utils/analytics');
 const { guardImage, guardText } = require('../../../utils/content-check');
 const { buildGIF } = require('../../utils/gif-encoder');
 const {
-  TEMPLATES, SLOTS, getOccasion, formatDate, slotIdByHour, getBlessingPool, getUpcomingOccasions
+  TEMPLATES, SLOTS, getOccasion, formatDate, slotIdByHour, getBlessingPool, getUpcomingOccasions, getLunarDateText
 } = require('../../data/templates');
 
+// 节日提醒订阅消息模板 ID：公众平台「订阅消息」申请通过后填入（配套 greetingReminder 云函数）
+const REMINDER_TPL_ID = '';
+
+// 标题字体栈：楷体优先（iOS/部分安卓自带），无楷体设备自动回退粗黑体
+const TITLE_FONT = '"Kaiti SC", "STKaiti", "KaiTi", "FZKaiTi", serif';
+
 const MAX_PHOTOS = 4;
-const CANVAS_W = 1080;
-const CANVAS_H = 1440;
 const TAIL_SIGN = '图个简单 · 今日问候';
 const MAX_TEXT_LEN = 32;
 
-// 动图（GIF）参数：帧用设计坐标的 2/3（720×960）控制体积，100ms/帧无限循环
-const ANIM_W = 720;
-const ANIM_H = 960;
+// 动图（GIF）参数：帧分辨率 = 设计坐标的 2/3（竖版 720×960 / 横版 960×720，见 _layoutFor），
+// 100ms/帧无限循环
 const ANIM_DELAY_CS = 10;
 const BREATH_FRAMES = 12;   // 文字呼吸：一个正弦周期
 const TYPEIN_FRAMES = 16;   // 逐字浮现：10 帧打字 + 6 帧停留
@@ -46,6 +49,20 @@ Page({
     ],
     animKind: 'none',      // none=静图JPG / breath / typein=GIF
     outIsGif: false,       // 成品是否动图（决定发送/保存分支）
+    fitKinds: [
+      { id: 'cover', label: '裁剪铺满' },
+      { id: 'contain', label: '完整不裁脸' }
+    ],
+    fitMode: 'cover',      // 照片适配：cover 裁切铺满 / contain 完整显示
+    orientKinds: [
+      { id: 'auto', label: '自动' },
+      { id: 'portrait', label: '竖版' },
+      { id: 'landscape', label: '横版' }
+    ],
+    orientMode: 'auto',    // 画幅：auto 按首图宽高比 / portrait / landscape
+    lunarText: '',         // 农历日期文案 "农历十月二十 · 丙午马年"
+    exportProgress: '',    // 动图帧级进度（步骤2按钮文案复用）
+    reminderOn: false,     // 节日提醒是否已开启（本地标记）
     slots: SLOTS,
     slotId: 'morning',
     pool: [],              // 当前时段祝福池
@@ -76,7 +93,11 @@ Page({
     // 分享卡落地：src=share 时上报归因（tpl 参数直选模板）
     const fromShare = options && options.src === 'share';
     const tplOk = options && TEMPLATES.some(t => t.id === options.tpl);
-    const tplId = tplOk ? options.tpl : TEMPLATES[0].id;
+    // 沿用上次样式：分享参数 > 上次成功生成的模板 > 首个模板
+    let restored = null;
+    try { restored = wx.getStorageSync('greeting_last_recipe') || null; } catch (e) { restored = null; }
+    let tplId = tplOk ? options.tpl : TEMPLATES[0].id;
+    if (!tplOk && restored && TEMPLATES.some(x => x.id === restored.tplId)) tplId = restored.tplId;
     if (fromShare) {
       analytics.track('greeting_landing', { tpl: tplId });
     }
@@ -93,10 +114,17 @@ Page({
         showShareHint = !wx.getStorageSync('greeting_share_hint_closed');
       } catch (e) { showShareHint = true; }
     }
+    const restoredFit = restored && restored.fitMode === 'contain' ? 'contain' : 'cover';
+    const restoredAnim = restored && (restored.animKind === 'breath' || restored.animKind === 'typein') ? restored.animKind : 'none';
+    const restoredOrient = restored && ['auto', 'portrait', 'landscape'].indexOf(restored.orientMode) > -1 ? restored.orientMode : 'auto';
     this.setData({
       slotId,
       slotLabel: (SLOTS.find(x => x.id === slotId) || {}).label || '',
       tplId,
+      animKind: restoredAnim,
+      fitMode: restoredFit,
+      orientMode: restoredOrient,
+      lunarText: getLunarDateText(now),
       occasion: occ ? occ.name : '',
       occasionType: occ ? occ.type : '',
       dateText: formatDate(now),
@@ -105,7 +133,8 @@ Page({
       blessingText: pool[this._dailyIdx],
       dailyBlessing: pool[this._dailyIdx],
       upcoming: getUpcomingOccasions(now, 3),
-      showShareHint
+      showShareHint,
+      reminderOn: (function () { try { return !!wx.getStorageSync('greeting_reminder_on'); } catch (e) { return false; } })()
     });
   },
 
@@ -124,16 +153,17 @@ Page({
       sourceType: ['album', 'camera'],
       sizeType: ['compressed'],
       success(res) {
-        that._addPhotos(res.tempFiles.map(f => f.tempFilePath));
+        // 带上宽高：画幅自动判断用
+        that._addPhotos(res.tempFiles.map(f => ({ src: f.tempFilePath, width: f.width, height: f.height })));
       }
     });
   },
 
-  async _addPhotos(paths) {
+  async _addPhotos(files) {
     // 内容安全：逐张过检，违规图直接丢弃（guardImage 已弹标准化提示）
     const ok = [];
-    for (const p of paths) {
-      if (await guardImage(p)) ok.push({ src: p });
+    for (const f of files) {
+      if (await guardImage(f.src)) ok.push({ src: f.src, width: f.width, height: f.height });
     }
     if (!ok.length) return;
     const photos = this.data.photos.concat(ok).slice(0, MAX_PHOTOS);
@@ -152,6 +182,7 @@ Page({
       wx.showToast({ title: '先选一张照片吧', icon: 'none' });
       return;
     }
+    analytics.track('greeting_step', { step: 2 });
     this.setData({ step: 2 });
   },
 
@@ -163,6 +194,49 @@ Page({
 
   selectAnim(e) {
     this.setData({ animKind: e.currentTarget.dataset.id });
+  },
+
+  selectFit(e) {
+    this.setData({ fitMode: e.currentTarget.dataset.id });
+  },
+
+  selectOrient(e) {
+    this.setData({ orientMode: e.currentTarget.dataset.id });
+  },
+
+  /** 快速模式：跳过步骤 2，按当前默认（自动沿用上次）样式直接生成 */
+  quickGenerate() {
+    if (!this.data.photos.length) {
+      wx.showToast({ title: '先选一张照片吧', icon: 'none' });
+      return;
+    }
+    this.goPreview();
+  },
+
+  /** 开启节日提醒：订阅消息授权 → 云端记录（greetingReminder 定时触发器负责推送） */
+  async enableReminder() {
+    if (!REMINDER_TPL_ID) {
+      wx.showModal({
+        title: '节日提醒',
+        content: '提醒服务配置中，敬请期待',
+        showCancel: false
+      });
+      return;
+    }
+    try {
+      const res = await wx.requestSubscribeMessage({ tmplIds: [REMINDER_TPL_ID] });
+      if (res && res[REMINDER_TPL_ID] === 'accept') {
+        try { wx.setStorageSync('greeting_reminder_on', 1); } catch (e) { /* 静默 */ }
+        this.setData({ reminderOn: true });
+        wx.cloud.callFunction({
+          name: 'greetingReminder',
+          data: { action: 'subscribe', templateId: REMINDER_TPL_ID }
+        }).catch(() => { /* 记录失败不影响授权结果 */ });
+        wx.showToast({ title: '已开启，节日前会提醒你', icon: 'none', duration: 2200 });
+      }
+    } catch (e) {
+      console.warn('[greeting] 订阅消息授权失败', e && (e.errMsg || e.message));
+    }
   },
 
   /** 今日祝福卡「用这句」：一键把每日轮换句选进祝福语 */
@@ -297,25 +371,41 @@ Page({
 
     if (this.data.exporting) return;
     const isAnim = this.data.animKind !== 'none';
-    this.setData({ exporting: true });
-    wx.showLoading({ title: isAnim ? '动图生成中...' : '生成问候图中...', mask: true });
+    this.setData({ exporting: true, exportProgress: '' });
+    if (!isAnim) wx.showLoading({ title: '生成问候图中...', mask: true });
     try {
       const outSrc = isAnim ? await this._renderAnim() : await this._render();
+      this._setProgress('生成分享封面…');
       const coverSrc = await this._renderCover();
-      wx.hideLoading();
+      if (!isAnim) wx.hideLoading();
       analytics.track('greeting_render', {
         photos: this.data.photos.length,
         tpl: this.data.tplId,
         slot: this.data.slotId,
         anim: this.data.animKind
       });
-      this.setData({ outSrc, coverSrc, outIsGif: isAnim, exporting: false, step: 3 });
+      analytics.track('greeting_step', { step: 3 });
+      // 记住本次配方：下次进入自动沿用（模板/动效/照片适配/画幅）
+      try {
+        wx.setStorageSync('greeting_last_recipe', {
+          tplId: this.data.tplId,
+          animKind: this.data.animKind,
+          fitMode: this.data.fitMode,
+          orientMode: this.data.orientMode
+        });
+      } catch (e) { /* 静默 */ }
+      this.setData({ outSrc, coverSrc, outIsGif: isAnim, exporting: false, exportProgress: '', step: 3 });
     } catch (e) {
-      wx.hideLoading();
-      this.setData({ exporting: false });
+      if (!isAnim) wx.hideLoading();
+      this.setData({ exporting: false, exportProgress: '' });
       console.error('[greeting] 渲染失败', e);
       wx.showToast({ title: '生成失败，再试一次', icon: 'none' });
     }
+  },
+
+  /** 动图帧级进度（静图走 showLoading，无此提示） */
+  _setProgress(text) {
+    if (this.data.animKind !== 'none') this.setData({ exportProgress: text });
   },
 
   /** 获取画布节点；每次调用按需重设内部分辨率（静图 1080×1440 / 动图帧 720×960） */
@@ -352,13 +442,48 @@ Page({
     });
   },
 
-  /** 静图：设计坐标 1080×1440 单帧出 JPG（t=1 全显、无动效） */
+  /** 画幅解析：auto 按首图宽高比（横图→横版），否则用户指定 */
+  _resolveOrient() {
+    if (this.data.orientMode === 'portrait') return 'portrait';
+    if (this.data.orientMode === 'landscape') return 'landscape';
+    const p0 = this.data.photos[0];
+    if (p0 && p0.width && p0.height && p0.width > p0.height) return 'landscape';
+    return 'portrait';
+  },
+
+  /**
+   * 画幅版式：竖版 1080×1440（3:4）/ 横版 1440×1080（4:3）。
+   * 纵向节奏：标题 → 日期 → 照片卡（加高吃掉留白）→ 祝福 → 尾签，首尾留白对称。
+   */
+  _layoutFor(orient) {
+    if (orient === 'landscape') {
+      return {
+        orient, W: 1440, H: 1080,
+        titleY: 150, titleFont: 96,
+        dateY: 212, dateFont: 36,
+        frame: { x: 90, y: 248, w: 1260, h: 552, r: 36 },
+        blessY: 872, blessFont: 52, blessLH: 74,
+        tailY: 986, tailFont: 26
+      };
+    }
+    return {
+      orient, W: 1080, H: 1440,
+      titleY: 184, titleFont: 110,
+      dateY: 272, dateFont: 40,
+      frame: { x: 90, y: 322, w: 900, h: 756, r: 36 },
+      blessY: 1186, blessFont: 52, blessLH: 78,
+      tailY: 1342, tailFont: 26
+    };
+  },
+
+  /** 静图：按画幅单帧出 JPG（t=1 全显、无动效） */
   async _render() {
-    const canvas = await this._ensureCanvas(CANVAS_W, CANVAS_H);
+    const L = this._layoutFor(this._resolveOrient());
+    const canvas = await this._ensureCanvas(L.W, L.H);
     const ctx = canvas.getContext('2d');
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     const imgs = await this._loadPhotos(canvas);
-    this._drawGreeting(ctx, 1, imgs, 'none');
+    this._drawGreeting(ctx, 1, imgs, 'none', L);
     return new Promise((resolve, reject) => {
       wx.canvasToTempFilePath({
         canvas,
@@ -370,14 +495,17 @@ Page({
     });
   },
 
-  /** 动图：帧画布 720×960（设计坐标缩放 2/3）→ 帧循环绘制 → buildGIF → 写用户目录 */
+  /** 动图：帧画布 = 设计坐标 2/3（竖版 720×960 / 横版 960×720）→ 帧循环 → buildGIF → 写用户目录 */
   async _renderAnim() {
-    const canvas = await this._ensureCanvas(ANIM_W, ANIM_H);
+    const L = this._layoutFor(this._resolveOrient());
+    const FW = Math.round(L.W * 2 / 3);
+    const FH = Math.round(L.H * 2 / 3);
+    const canvas = await this._ensureCanvas(FW, FH);
     const ctx = canvas.getContext('2d');
     if (typeof ctx.getImageData !== 'function') {
       throw new Error('当前微信版本不支持像素读取，请升级微信');
     }
-    const s = ANIM_W / CANVAS_W;
+    const s = FW / L.W;
     ctx.setTransform(s, 0, 0, s, 0, 0);
     const imgs = await this._loadPhotos(canvas);
 
@@ -385,15 +513,17 @@ Page({
     const frameCount = kind === 'typein' ? TYPEIN_FRAMES : BREATH_FRAMES;
     const frames = [];
     for (let i = 0; i < frameCount; i++) {
-      this._drawGreeting(ctx, i / frameCount, imgs, kind);
-      const imgData = ctx.getImageData(0, 0, ANIM_W, ANIM_H);
-      frames.push({ width: ANIM_W, height: ANIM_H, rgba: imgData.data, delayCs: ANIM_DELAY_CS });
+      this._setProgress(`正在绘制 ${i + 1}/${frameCount} 帧…`);
+      this._drawGreeting(ctx, i / frameCount, imgs, kind, L);
+      const imgData = ctx.getImageData(0, 0, FW, FH);
+      frames.push({ width: FW, height: FH, rgba: imgData.data, delayCs: ANIM_DELAY_CS });
       // 让出主线程，避免低端机长时间阻塞 UI
       await new Promise(r => setTimeout(r, 0));
     }
 
+    this._setProgress('正在编码动图…');
     // dither 开启（真机验证后用户拍板：照片渐变色带改善优先于体积）
-    const gifBytes = buildGIF(frames, { width: ANIM_W, height: ANIM_H, loop: 0, dither: true });
+    const gifBytes = buildGIF(frames, { width: FW, height: FH, loop: 0, dither: true });
     const filePath = `${wx.env.USER_DATA_PATH}/greeting_${Date.now()}.gif`;
     await new Promise((resolve, reject) => {
       wx.getFileSystemManager().writeFile({
@@ -407,8 +537,22 @@ Page({
     return filePath;
   },
 
+  /** 加载照片并采样均色（8×8 降采样），供"完整不裁脸"适配做底色 */
   async _loadPhotos(canvas) {
-    return Promise.all(this.data.photos.map(p => this._loadImage(canvas, p.src)));
+    const ctx = canvas.getContext('2d');
+    const imgs = await Promise.all(this.data.photos.map(p => this._loadImage(canvas, p.src)));
+    this._photoAvg = imgs.map((img, idx) => {
+      try {
+        ctx.drawImage(img, 0, 0, img.width || 1, img.height || 1, 0, 0, 8, 8);
+        const d = ctx.getImageData(0, 0, 8, 8).data;
+        let r = 0, g = 0, b = 0;
+        for (let i = 0; i < 64; i++) { r += d[i * 4]; g += d[i * 4 + 1]; b += d[i * 4 + 2]; }
+        return `rgb(${Math.round(r / 64)},${Math.round(g / 64)},${Math.round(b / 64)})`;
+      } catch (e) {
+        return ['#C8B89A', '#B9A488', '#D8C7A8'][idx % 3]; // 采样失败的暖色兜底
+      }
+    });
+    return imgs;
   },
 
   /**
@@ -449,7 +593,7 @@ Page({
     ctx.fillText(headWord, W / 2, 108);
     ctx.fillStyle = tpl.sub;
     ctx.font = '32px sans-serif';
-    ctx.fillText(this.data.dateText, W / 2, 166);
+    ctx.fillText(`${this.data.dateText} · ${this.data.lunarText}`, W / 2, 166);
 
     // 照片卡
     const frame = { x: 90, y: 210, w: 900, h: 400, r: 32 };
@@ -464,8 +608,9 @@ Page({
     const inner = { x: frame.x + 24, y: frame.y + 24, w: frame.w - 48, h: frame.h - 48 };
     const cells = this._photoCells(this.data.photos.length, inner);
     const imgs = await this._loadPhotos(canvas);
+    const avg = this._photoAvg || [];
     for (let i = 0; i < cells.length && i < imgs.length; i++) {
-      this._drawCover(ctx, imgs[i], cells[i], 1);
+      this._drawCover(ctx, imgs[i], cells[i], 1, this.data.fitMode, avg[i]);
     }
 
     // 祝福语放大置底
@@ -488,46 +633,47 @@ Page({
   },
 
   /**
-   * 全量绘制（设计坐标系 1080×1440，调用方负责 ctx 缩放）。
-   * @param {CanvasRenderingContext2D} ctx
+   * 全量绘制（设计坐标系由版式 L 定义，调用方负责 ctx 缩放）。
    * @param {number} t 时间参数 ∈[0,1]，驱动文字动效；animKind='none' 时全显静帧
-   * @param {Image[]} imgs 已加载照片
-   * @param {string} animKind 'none' | 'breath' | 'typein'
    */
-  _drawGreeting(ctx, t, imgs, animKind) {
+  _drawGreeting(ctx, t, imgs, animKind, L) {
     const tpl = TEMPLATES.find(x => x.id === this.data.tplId) || TEMPLATES[0];
     const slotLabel = (SLOTS.find(x => x.id === this.data.slotId) || {}).label || '';
     const occ = this.data.occasion;
     const glow = animKind === 'none' ? 0 : 0.5 + 0.5 * Math.sin(2 * Math.PI * t);
+    const W = L.W;
+    const H = L.H;
 
     // 背景：三段渐变 + 两团柔光（动效时轻微呼吸）
-    const grad = ctx.createLinearGradient(0, 0, 0, CANVAS_H);
+    const grad = ctx.createLinearGradient(0, 0, 0, H);
     grad.addColorStop(0, tpl.bg[0]);
     grad.addColorStop(0.55, tpl.bg[1]);
     grad.addColorStop(1, tpl.bg[2]);
     ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
+    ctx.fillRect(0, 0, W, H);
+    this._drawTexture(ctx, tpl, W, H);
+    this._drawDecor(ctx, occ, W, H);
     ctx.globalAlpha = 0.13 + 0.05 * glow;
     ctx.fillStyle = '#FFFFFF';
     ctx.beginPath();
-    ctx.arc(-80, -60, 260, 0, Math.PI * 2);
+    ctx.arc(-W * 0.08, -H * 0.05, W * 0.24, 0, Math.PI * 2);
     ctx.fill();
     ctx.beginPath();
-    ctx.arc(CANVAS_W + 60, CANVAS_H * 0.42, 220, 0, Math.PI * 2);
+    ctx.arc(W * 1.05, H * 0.42, W * 0.2, 0, Math.PI * 2);
     ctx.fill();
     ctx.globalAlpha = 1;
 
-    // 顶部标题：有节日/节气时用之，时段问候让位到日期行
+    // 顶部标题（楷体优先字体栈 + 加字距）：有节日/节气时用之
     ctx.textAlign = 'center';
     ctx.fillStyle = tpl.text;
-    ctx.font = 'bold 104px sans-serif';
-    ctx.fillText(occ || slotLabel, CANVAS_W / 2, 200);
+    ctx.font = `bold ${L.titleFont}px ${TITLE_FONT}`;
+    this._drawSpacedText(ctx, occ || slotLabel, W / 2, L.titleY, L.titleFont * 0.16);
     ctx.fillStyle = tpl.sub;
-    ctx.font = '38px sans-serif';
-    ctx.fillText(occ ? `${this.data.dateText} · ${slotLabel}` : this.data.dateText, CANVAS_W / 2, 264);
+    ctx.font = `${L.dateFont}px sans-serif`;
+    ctx.fillText(`${this.data.dateText} · ${this.data.lunarText}`, W / 2, L.dateY);
 
     // 照片卡：白底圆角相框，内部按张数分格（各帧相同）
-    const frame = { x: 90, y: 330, w: 900, h: 680, r: 36 };
+    const frame = L.frame;
     ctx.save();
     ctx.shadowColor = 'rgba(0, 0, 0, 0.10)';
     ctx.shadowBlur = 28;
@@ -540,15 +686,18 @@ Page({
     const inner = { x: frame.x + 24, y: frame.y + 24, w: frame.w - 48, h: frame.h - 48 };
     const cells = this._photoCells(this.data.photos.length, inner);
     // 照片缓推（Ken Burns）：呼吸式推近 1 → 1.05 → 1，与循环无缝衔接（cos 相位保证首尾同帧）
+    // contain 适配时不缩放（保证完整显示），仅 cover 裁切模式做缓推
     const photoZoom = animKind === 'none' ? 1 : 1 + 0.05 * (0.5 - 0.5 * Math.cos(2 * Math.PI * t));
+    const fit = this.data.fitMode;
+    const avg = this._photoAvg || [];
     for (let i = 0; i < cells.length && i < imgs.length; i++) {
-      this._drawCover(ctx, imgs[i], cells[i], photoZoom);
+      this._drawCover(ctx, imgs[i], cells[i], fit === 'cover' ? photoZoom : 1, fit, avg[i]);
     }
 
     // 祝福语（动效作用区）：呼吸 = 透明度+暖光晕正弦脉动；逐字 = 前 60% 时间线打字，其后停留
-    const lines = this._wrapText(ctx, this.data.blessingText.trim(), inner.w, 52).slice(0, 2);
+    const lines = this._wrapText(ctx, this.data.blessingText.trim(), inner.w, L.blessFont).slice(0, 2);
     ctx.fillStyle = tpl.text;
-    ctx.font = 'bold 52px sans-serif';
+    ctx.font = `bold ${L.blessFont}px sans-serif`;
     if (animKind === 'breath') {
       ctx.globalAlpha = 0.78 + 0.22 * glow;
       ctx.shadowColor = tpl.bg[2];
@@ -567,7 +716,7 @@ Page({
         text = text.slice(0, Math.max(0, shown - used));
       }
       used += lines[i].length;
-      ctx.fillText(text, CANVAS_W / 2, 1130 + i * 78);
+      ctx.fillText(text, W / 2, L.blessY + i * L.blessLH);
     }
     ctx.shadowBlur = 0;
     ctx.globalAlpha = 1;
@@ -575,8 +724,190 @@ Page({
     // 尾签：低调传播出口
     ctx.globalAlpha = 0.5;
     ctx.fillStyle = tpl.sub;
-    ctx.font = '26px sans-serif';
-    ctx.fillText(TAIL_SIGN, CANVAS_W / 2, CANVAS_H - 56);
+    ctx.font = `${L.tailFont}px sans-serif`;
+    ctx.fillText(TAIL_SIGN, W / 2, L.tailY);
+    ctx.globalAlpha = 1;
+
+    // 季节粒子压轴（仅动效）：冬雪 / 春花 / 秋叶
+    if (animKind !== 'none') this._drawParticles(ctx, t, W, H);
+  },
+
+  /** 标题加字距绘制（逐字定位，向中线对称展开，营造"题字"感） */
+  _drawSpacedText(ctx, text, cx, y, spacing) {
+    const chars = String(text).split('');
+    const widths = chars.map(c => ctx.measureText(c).width);
+    const total = widths.reduce((a, b) => a + b, 0) + spacing * Math.max(0, chars.length - 1);
+    let x = cx - total / 2;
+    chars.forEach((c, i) => {
+      ctx.fillText(c, x + widths[i] / 2, y);
+      x += widths[i] + spacing;
+    });
+  },
+
+  /** 模板纹理：diag 斜线 / dots 圆点（低透明度铺底，拉开模板观感差异） */
+  _drawTexture(ctx, tpl, W, H) {
+    if (tpl.tex === 'diag') {
+      ctx.globalAlpha = 0.05;
+      ctx.strokeStyle = '#FFFFFF';
+      ctx.lineWidth = 2;
+      for (let x = -H; x < W; x += 46) {
+        ctx.beginPath();
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x + H, H);
+        ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
+    } else if (tpl.tex === 'dots') {
+      ctx.globalAlpha = 0.07;
+      ctx.fillStyle = '#FFFFFF';
+      for (let y = 30; y < H; y += 44) {
+        const shift = (Math.floor(y / 44) % 2) * 22;
+        for (let x = 20 + shift; x < W; x += 44) {
+          ctx.beginPath();
+          ctx.arc(x, y, 3, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+      ctx.globalAlpha = 1;
+    }
+  },
+
+  /** 节日/节气主题装饰：按名称关键词在角落画应景小元素（锚点用画幅比例，双版式通用） */
+  _drawDecor(ctx, occName, W, H) {
+    const name = occName || '';
+    const isWinter = name === '小雪' || name === '大雪' || name === '冬至' || name === '小寒' || name === '大寒' || name === '圣诞节';
+    const isSpring = name === '立春' || name === '春分';
+    const isAutumnLeaf = name === '立秋' || name === '秋分' || name === '寒露' || name === '霜降';
+    if (name.indexOf('春节') > -1 || name === '元宵节') {
+      this._drawLantern(ctx, Math.round(W * 0.11), Math.round(H * 0.105), 1);
+      this._drawLantern(ctx, Math.round(W * 0.89), Math.round(H * 0.105), 1);
+    } else if (name.indexOf('中秋') > -1) {
+      this._drawMoon(ctx, Math.round(W * 0.86), Math.round(H * 0.16), Math.round(W * 0.055));
+    } else if (name.indexOf('重阳') > -1) {
+      this._drawFlower(ctx, Math.round(W * 0.12), Math.round(H * 0.87), 52, '#E8B84B');
+    } else if (isWinter) {
+      this._drawSnowflake(ctx, Math.round(W * 0.12), Math.round(H * 0.105), 34, 0.5);
+      this._drawSnowflake(ctx, Math.round(W * 0.9), Math.round(H * 0.94), 26, 0.4);
+    } else if (isSpring) {
+      this._drawFlower(ctx, Math.round(W * 0.12), Math.round(H * 0.11), 40, '#F7B8C4');
+    } else if (isAutumnLeaf) {
+      this._drawLeaf(ctx, Math.round(W * 0.12), Math.round(H * 0.11), '#E8A25A');
+      this._drawLeaf(ctx, Math.round(W * 0.88), Math.round(H * 0.13), '#D98A3E');
+    }
+  },
+
+  _drawLantern(ctx, x, y, s) {
+    ctx.save();
+    ctx.globalAlpha = 0.55;
+    ctx.strokeStyle = '#F5C042';
+    ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(x, y - 46 * s); ctx.lineTo(x, y - 24 * s); ctx.stroke();
+    ctx.fillStyle = '#E23B3B';
+    ctx.beginPath(); ctx.ellipse(x, y, 34 * s, 28 * s, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#F5C042';
+    ctx.fillRect(x - 14 * s, y - 30 * s, 28 * s, 8 * s);
+    ctx.fillRect(x - 10 * s, y + 26 * s, 20 * s, 6 * s);
+    ctx.beginPath(); ctx.moveTo(x, y + 32 * s); ctx.lineTo(x, y + 52 * s); ctx.stroke();
+    ctx.restore();
+  },
+
+  _drawSnowflake(ctx, x, y, r, alpha) {
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.strokeStyle = '#FFFFFF';
+    ctx.lineWidth = 4;
+    for (let a = 0; a < 6; a++) {
+      const ang = a * Math.PI / 3;
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.lineTo(x + Math.cos(ang) * r, y + Math.sin(ang) * r);
+      ctx.stroke();
+    }
+    ctx.fillStyle = '#FFFFFF';
+    ctx.beginPath(); ctx.arc(x, y, 5, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+  },
+
+  _drawFlower(ctx, x, y, r, color) {
+    ctx.save();
+    ctx.globalAlpha = 0.5;
+    ctx.fillStyle = color;
+    for (let a = 0; a < 5; a++) {
+      const ang = a * Math.PI * 2 / 5;
+      ctx.beginPath();
+      ctx.ellipse(x + Math.cos(ang) * r * 0.6, y + Math.sin(ang) * r * 0.6, r * 0.42, r * 0.3, ang, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.fillStyle = '#FFF3DC';
+    ctx.beginPath(); ctx.arc(x, y, r * 0.22, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+  },
+
+  _drawLeaf(ctx, x, y, color) {
+    ctx.save();
+    ctx.globalAlpha = 0.5;
+    ctx.translate(x, y);
+    ctx.rotate(Math.PI / 5);
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 30, 13, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(122, 74, 16, 0.5)';
+    ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(-26, 0); ctx.lineTo(26, 0); ctx.stroke();
+    ctx.restore();
+  },
+
+  _drawMoon(ctx, x, y, r) {
+    ctx.save();
+    ctx.globalAlpha = 0.5;
+    ctx.fillStyle = '#F7E8B5';
+    ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
+    ctx.globalAlpha = 0.35;
+    ctx.fillStyle = '#E8D18F';
+    ctx.beginPath(); ctx.arc(x - r * 0.3, y - r * 0.2, r * 0.18, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(x + r * 0.25, y + r * 0.3, r * 0.12, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+  },
+
+  /**
+   * 季节粒子（仅动效）：冬雪 / 春花 / 秋叶。位置为 t 的周期函数——
+   * 下落跨越次数取整数，保证 t=1 与 t=0 位置一致（GIF 无缝循环）。
+   */
+  _drawParticles(ctx, t, W, H) {
+    const m = new Date().getMonth() + 1;
+    let color = '';
+    let count = 0;
+    let shape = 'dot';
+    if (m === 12 || m <= 2) { color = 'rgba(255,255,255,0.9)'; count = 14; shape = 'dot'; }
+    else if (m >= 3 && m <= 5) { color = 'rgba(247,184,196,0.85)'; count = 10; shape = 'petal'; }
+    else if (m >= 9 && m <= 11) { color = 'rgba(232,162,90,0.85)'; count = 10; shape = 'petal'; }
+    else return; // 夏季不加粒子，避免画面噪
+    const frac = (v) => v - Math.floor(v);
+    for (let i = 0; i < count; i++) {
+      const h1 = frac(Math.sin(i * 127.1) * 43758.5453);
+      const h2 = frac(Math.sin(i * 311.7) * 12543.123);
+      const h3 = frac(Math.sin(i * 74.7) * 23421.631);
+      const speed = 1 + Math.round(h2); // 整数次跨越 → 循环首尾无缝
+      const y = ((h1 + t * speed) % 1) * H;
+      const x = h2 * W + Math.sin(2 * Math.PI * (t + h3)) * W * 0.035;
+      const size = 6 + h3 * 10;
+      ctx.globalAlpha = 0.45 + 0.3 * Math.sin(2 * Math.PI * (t * 2 + h1));
+      ctx.fillStyle = color;
+      if (shape === 'dot') {
+        ctx.beginPath();
+        ctx.arc(x, y, size / 2, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.save();
+        ctx.translate(x, y);
+        ctx.rotate(t * Math.PI * 2 + h1 * 6.28);
+        ctx.beginPath();
+        ctx.ellipse(0, 0, size * 0.7, size * 0.35, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+    }
     ctx.globalAlpha = 1;
   },
 
@@ -617,19 +948,31 @@ Page({
     ctx.closePath();
   },
 
-  /** 圆角裁切 + cover 适配绘制（Canvas 2D 同步绘制）；zoom>1 时向内缓推（Ken Burns） */
-  _drawCover(ctx, img, cell, zoom) {
+  /**
+   * 圆角裁切绘制；fit='cover' 裁切铺满（zoom>1 向内缓推），fit='contain' 完整显示
+   * （均色底衬 + 居中完整呈现，人像不被裁切）。
+   */
+  _drawCover(ctx, img, cell, zoom, fit, avgColor) {
     ctx.save();
     this._pathRound(ctx, cell.x, cell.y, cell.w, cell.h, 20);
     ctx.clip();
     const iw = img.width || 1;
     const ih = img.height || 1;
-    const scale = Math.max(cell.w / iw, cell.h / ih) * (zoom || 1);
-    const sw = cell.w / scale;
-    const sh = cell.h / scale;
-    const sx = (iw - sw) / 2;
-    const sy = (ih - sh) / 2;
-    ctx.drawImage(img, sx, sy, sw, sh, cell.x, cell.y, cell.w, cell.h);
+    if (fit === 'contain') {
+      ctx.fillStyle = avgColor || '#C8B89A';
+      ctx.fillRect(cell.x, cell.y, cell.w, cell.h);
+      const fs = Math.min(cell.w / iw, cell.h / ih);
+      const dw = iw * fs;
+      const dh = ih * fs;
+      ctx.drawImage(img, cell.x + (cell.w - dw) / 2, cell.y + (cell.h - dh) / 2, dw, dh);
+    } else {
+      const scale = Math.max(cell.w / iw, cell.h / ih) * (zoom || 1);
+      const sw = cell.w / scale;
+      const sh = cell.h / scale;
+      const sx = (iw - sw) / 2;
+      const sy = (ih - sh) / 2;
+      ctx.drawImage(img, sx, sy, sw, sh, cell.x, cell.y, cell.w, cell.h);
+    }
     ctx.restore();
   },
 

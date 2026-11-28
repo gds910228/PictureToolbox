@@ -13,14 +13,15 @@
 //   **不再维护年度写死表**，跨年无需更新代码。
 // 语气约定：面向长辈，短句、口语、无网络梗、无生僻字。
 
-// 六套浅色模板：颜色只用于问候图渲染，与全局赛博朋克主题互不影响
+// 六套浅色模板：颜色只用于问候图渲染，与全局赛博朋克主题互不影响。
+// tex 为铺底纹理变体（diag 斜线 / dots 圆点 / none 素面），拉开各模板观感差异。
 const TEMPLATES = [
-  { id: 'dawn',   name: '晨光', bg: ['#FFF3DC', '#FFE3B0', '#FFC98F'], text: '#7A4A10', sub: '#A87B3F' },
-  { id: 'sunset', name: '暮霞', bg: ['#FFEBE3', '#FFD4C2', '#F5A98A'], text: '#8A3D20', sub: '#B26A4E' },
-  { id: 'jade',   name: '青玉', bg: ['#EAF7EE', '#CDEBD6', '#A8D9BB'], text: '#1F5C38', sub: '#4E8566' },
-  { id: 'rose',   name: '霞粉', bg: ['#FDEFF3', '#FAD9E4', '#F0B7CC'], text: '#93395B', sub: '#B76A88' },
-  { id: 'azure',  name: '晴空', bg: ['#EAF4FF', '#CFE6FB', '#A8CCF0'], text: '#1E4E7E', sub: '#4E7CA3' },
-  { id: 'pine',   name: '松雪', bg: ['#F2F4EF', '#DFE6D5', '#C2CFB2'], text: '#3E5528', sub: '#6B7F55' }
+  { id: 'dawn',   name: '晨光', bg: ['#FFF3DC', '#FFE3B0', '#FFC98F'], text: '#7A4A10', sub: '#A87B3F', tex: 'none' },
+  { id: 'sunset', name: '暮霞', bg: ['#FFEBE3', '#FFD4C2', '#F5A98A'], text: '#8A3D20', sub: '#B26A4E', tex: 'diag' },
+  { id: 'jade',   name: '青玉', bg: ['#EAF7EE', '#CDEBD6', '#A8D9BB'], text: '#1F5C38', sub: '#4E8566', tex: 'dots' },
+  { id: 'rose',   name: '霞粉', bg: ['#FDEFF3', '#FAD9E4', '#F0B7CC'], text: '#93395B', sub: '#B76A88', tex: 'diag' },
+  { id: 'azure',  name: '晴空', bg: ['#EAF4FF', '#CFE6FB', '#A8CCF0'], text: '#1E4E7E', sub: '#4E7CA3', tex: 'none' },
+  { id: 'pine',   name: '松雪', bg: ['#F2F4EF', '#DFE6D5', '#C2CFB2'], text: '#3E5528', sub: '#6B7F55', tex: 'dots' }
 ];
 
 // 时段：早安 5-11 点 / 日安 11-17 点 / 晚安 17-次日5 点
@@ -132,6 +133,38 @@ const LUNAR_FESTIVALS = {
   '12-8': '腊八节'
 };
 
+// 节气/节日配诗词（只收传诵度高、语气适合问候的名句；未收录的场合回退通用祝福池）。
+// 清明/七夕等祭祀或爱情主题刻意不收，避免祝福语境不当。
+const OCCASION_POETRY = {
+  // 节气
+  '立春': '律回岁晚冰霜少，春到人间草木知',
+  '雨水': '好雨知时节，当春乃发生',
+  '惊蛰': '微雨众卉新，一雷惊蛰始',
+  '春分': '仲春初四日，春色正中分',
+  '谷雨': '谷雨春光晓，山川黛色青',
+  '立夏': '却是石榴知立夏，年年此日一花开',
+  '芒种': '时雨及芒种，四野皆插秧',
+  '夏至': '绿树阴浓夏日长，楼台倒影入池塘',
+  '小暑': '倏忽温风至，因循小暑来',
+  '立秋': '云天收夏色，木叶动秋声',
+  '处暑': '处暑无三日，新凉直万金',
+  '白露': '蒹葭苍苍，白露为霜',
+  '寒露': '袅袅凉风动，凄凄寒露零',
+  '霜降': '霜叶红于二月花',
+  '立冬': '冻笔新诗懒写，寒炉美酒时温',
+  '小雪': '晚来天欲雪，能饮一杯无',
+  '大雪': '燕山雪花大如席',
+  '小寒': '墙角数枝梅，凌寒独自开',
+  '大寒': '已是悬崖百丈冰，犹有花枝俏',
+  '冬至': '天时人事日相催，冬至阳生春又来',
+  // 节日
+  '春节': '爆竹声中一岁除，春风送暖入屠苏',
+  '元宵节': '东风夜放花千树',
+  '端午节': '彩线轻缠红玉臂，小符斜挂绿云鬟',
+  '中秋节': '但愿人长久，千里共婵娟',
+  '重阳节': '待到重阳日，还来就菊花'
+};
+
 /** 某年某月第 n 个星期 w（0=周日）的日期（母亲节/父亲节用） */
 function nthWeekday(year, month, weekday, n) {
   const first = new Date(year, month - 1, 1);
@@ -188,6 +221,21 @@ function getOccasion(date) {
 }
 
 /**
+ * 农历日期展示文案，如 "农历十月二十 · 丙午马年"（数据来自天文换算，跨年零维护）。
+ * @param {Date} date
+ * @returns {string} 失败返回空串
+ */
+function getLunarDateText(date) {
+  try {
+    const l = lunarLib.solar2lunar(date.getFullYear(), date.getMonth() + 1, date.getDate());
+    if (!l || l.isLeap === undefined && !l.monthCn) return '';
+    return `农历${l.monthCn}${l.dayCn} · ${l.gzYear}${l.animal}年`;
+  } catch (e) {
+    return '';
+  }
+}
+
+/**
  * 近期节日/节气：从 from 当天起顺扫（最多 120 天），返回前 count 个。
  * @param {Date} from
  * @param {number} count
@@ -227,14 +275,17 @@ function slotIdByHour(hour) {
 }
 
 /**
- * 组合祝福池：节日/节气日把对应场合池排在时段池前面，让默认句也能"应景"。
+ * 组合祝福池：节日/节气日把"场合诗句 → 场合池 → 时段池"依次拼接，
+ * 让默认句也能"应景"（诗句置顶轮换）。
  * @param {string} slotId 时段 id
  * @param {{name:string,type:'festival'|'term'}|null} occ getOccasion 的返回
  */
 function getBlessingPool(slotId, occ) {
   const base = BLESSING_POOLS[slotId] || BLESSING_POOLS.day;
   if (!occ) return base;
-  return (occ.type === 'festival' ? FESTIVAL_POOL : TERM_POOL).concat(base);
+  const occPool = (occ.type === 'festival' ? FESTIVAL_POOL : TERM_POOL).concat(base);
+  const poem = OCCASION_POETRY[occ.name];
+  return poem ? [poem].concat(occPool) : occPool;
 }
 
 module.exports = {
@@ -243,6 +294,7 @@ module.exports = {
   BLESSING_POOLS,
   getOccasion,
   getUpcomingOccasions,
+  getLunarDateText,
   formatDate,
   slotIdByHour,
   getBlessingPool

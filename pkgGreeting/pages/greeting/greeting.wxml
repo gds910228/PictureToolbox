@@ -6,7 +6,7 @@
   <view class="g-band g-band--{{occasionType || 'plain'}}">
     <view class="g-band-top">
       <text class="g-band-greet">{{occasion || slotLabel}}</text>
-      <text class="g-band-date">{{dateText}}</text>
+      <text class="g-band-date">{{dateText}} · {{lunarText}}</text>
     </view>
     <view class="g-band-blessing">今日祝福 · {{dailyBlessing}}</view>
   </view>
@@ -52,6 +52,30 @@
       </view>
     </view>
 
+    <!-- 画幅：自动按照片比例 / 手动竖版横版 -->
+    <view class="g-mini-label">画幅</view>
+    <view class="g-slot-row g-fit-row">
+      <view
+        class="g-slot {{orientMode === item.id ? 'is-on' : ''}}"
+        wx:for="{{orientKinds}}"
+        wx:key="id"
+        data-id="{{item.id}}"
+        bindtap="selectOrient"
+      >{{item.label}}</view>
+    </view>
+
+    <!-- 照片适配：全家福/竖构图建议"完整不裁脸" -->
+    <view class="g-mini-label">照片适配</view>
+    <view class="g-slot-row g-fit-row">
+      <view
+        class="g-slot {{fitMode === item.id ? 'is-on' : ''}}"
+        wx:for="{{fitKinds}}"
+        wx:key="id"
+        data-id="{{item.id}}"
+        bindtap="selectFit"
+      >{{item.label}}</view>
+    </view>
+
     <!-- 今日祝福卡：每天轮换的祝福句，一键选入 -->
     <view class="g-daily-card">
       <view class="g-daily-label">今日祝福</view>
@@ -68,6 +92,9 @@
           <view class="g-fest-date">{{item.monthDay}}</view>
           <view class="g-fest-count">{{item.daysUntil === 0 ? '今天' : (item.daysUntil === 1 ? '明天' : item.daysUntil + '天后')}}</view>
         </view>
+      </view>
+      <view class="g-fest-foot" wx:if="{{!reminderOn}}">
+        <button class="g-reminder-btn" bindtap="enableReminder">🔔 开启节日提醒</button>
       </view>
     </view>
   </view>
@@ -158,10 +185,11 @@
   <view class="g-footer">
     <block wx:if="{{step === 1}}">
       <button class="g-btn g-btn-primary" bindtap="onChoose">从相册选 / 拍一张</button>
-      <button class="g-btn g-btn-secondary" disabled="{{!photos.length}}" bindtap="goStep2">下一步</button>
+      <button class="g-btn g-btn-secondary" disabled="{{!photos.length}}" bindtap="goStep2">下一步：写祝福</button>
+      <button wx:if="{{photos.length}}" class="g-btn g-btn-quick" bindtap="quickGenerate">⚡ 按默认样式直接生成</button>
     </block>
     <block wx:elif="{{step === 2}}">
-      <button class="g-btn g-btn-primary" disabled="{{exporting}}" bindtap="goPreview">生成问候图</button>
+      <button class="g-btn g-btn-primary" disabled="{{exporting}}" bindtap="goPreview">{{exporting ? (exportProgress || '生成中…') : '生成问候图'}}</button>
       <button class="g-btn g-btn-ghost" bindtap="restart">上一步</button>
     </block>
     <block wx:elif="{{step === 3}}">

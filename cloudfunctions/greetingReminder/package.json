@@ -1,0 +1,9 @@
+{
+  "name": "greetingReminder",
+  "version": "1.0.0",
+  "description": "今日问候节日提醒（订阅记录 + 定时推送）",
+  "main": "index.js",
+  "dependencies": {
+    "wx-server-sdk": "~2.6.3"
+  }
+}
